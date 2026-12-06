@@ -32,8 +32,9 @@ import kotlin.math.roundToInt
  * Инструмент разметки баннера:
  * 1) маленькая кнопка поверх TikTok;
  * 2) тап — снимок экрана;
- * 3) на снимке обводим баннер;
- * 4) «Сохранить» — кроп уходит в пользовательские шаблоны BannerMatcher.
+ * 3) на снимке обводим вставку;
+ * 4) «Сохранить» — приложение снимает паузу и делает серию кадров,
+ *    чтобы накрыть анимированный баннер целиком.
  */
 class BannerCaptureOverlay(
     private val service: AdSkipperAccessibilityService,
@@ -181,29 +182,147 @@ class BannerCaptureOverlay(
         val top = rect.top.toInt().coerceIn(0, bitmap.height - 1)
         val right = rect.right.toInt().coerceIn(left + 1, bitmap.width)
         val bottom = rect.bottom.toInt().coerceIn(top + 1, bitmap.height)
-
-        val crop = Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
         val scale = 540f / bitmap.width
-        val width = (crop.width * scale).roundToInt().coerceAtLeast(1)
-        val height = (crop.height * scale).roundToInt().coerceAtLeast(1)
-        val scaled = Bitmap.createScaledBitmap(crop, width, height, true)
-        crop.recycle()
-
-        val name = "user_${System.currentTimeMillis()}"
-        BannerTemplateStore(service).save(
-            name = name,
-            bitmap = scaled,
-            x = (left * scale).roundToInt(),
-            y = (top * scale).roundToInt(),
-        )
-        scaled.recycle()
-        matcher.reloadUserTemplates()
-        service.onBannerTemplateSaved()
 
         closeSelection(container)
-        bitmap.recycle()
-        service.resumeAfterBannerCapture()
-        showButton()
+
+        // Вставка анимированная: одного кадра мало. Снимаем серию — паузу
+        // приложение снимает само (см. captureBannerBurst).
+        service.captureBannerBurst(BURST_FRAMES) { frames ->
+            val saved = if (frames.isEmpty()) {
+                val single = prepare(bitmap, left, top, right, bottom, scale)
+                if (single != null) {
+                    BannerTemplateStore(service).save(
+                        name = "user_${System.currentTimeMillis()}",
+                        bitmap = single.first,
+                        x = (left * scale).roundToInt(),
+                        y = (top * scale).roundToInt(),
+                    )
+                    single.first.recycle()
+                    1
+                } else {
+                    0
+                }
+            } else {
+                saveBurst(frames, left, top, right, bottom, scale)
+            }
+            Log.i(TAG, "banner burst: frames=${frames.size} saved=$saved")
+
+            frames.forEach { if (!it.isRecycled) it.recycle() }
+            if (!bitmap.isRecycled) bitmap.recycle()
+
+            matcher.reloadUserTemplates()
+            service.onBannerTemplateSaved()
+            service.resumeAfterBannerCapture()
+            showButton()
+        }
+    }
+
+    /**
+     * Сохраняет до [MAX_TEMPLATES_PER_BURST] разных кадров одной вставки.
+     * Кадры, где сцена уже сменилась, и почти одинаковые дубли отбрасываются.
+     */
+    private fun saveBurst(
+        frames: List<Bitmap>,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        scale: Float,
+    ): Int {
+        val stamp = System.currentTimeMillis()
+        val store = BannerTemplateStore(service)
+        var kept = 0
+        var firstGray: IntArray? = null
+        var lastGray: IntArray? = null
+
+        for (frame in frames) {
+            if (kept >= MAX_TEMPLATES_PER_BURST) break
+            val prepared = prepare(frame, left, top, right, bottom, scale) ?: continue
+            val gray = prepared.second
+
+            val reference = firstGray
+            if (reference == null) {
+                firstGray = gray
+            } else {
+                if (similarity(reference, gray) < MIN_SIMILARITY) {
+                    prepared.first.recycle()
+                    continue
+                }
+                val previous = lastGray
+                if (previous != null && similarity(previous, gray) > DUPLICATE_SIMILARITY) {
+                    prepared.first.recycle()
+                    continue
+                }
+            }
+
+            store.save(
+                name = "user_${stamp}_$kept",
+                bitmap = prepared.first,
+                x = (left * scale).roundToInt(),
+                y = (top * scale).roundToInt(),
+            )
+            prepared.first.recycle()
+            lastGray = gray
+            kept++
+        }
+        return kept
+    }
+
+    private fun prepare(
+        frame: Bitmap,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        scale: Float,
+    ): Pair<Bitmap, IntArray>? {
+        val width = (right - left).coerceAtMost(frame.width - left)
+        val height = (bottom - top).coerceAtMost(frame.height - top)
+        if (width < 8 || height < 8) return null
+
+        val crop = Bitmap.createBitmap(frame, left, top, width, height)
+        val scaledWidth = (width * scale).roundToInt().coerceAtLeast(8)
+        val scaledHeight = (height * scale).roundToInt().coerceAtLeast(8)
+        val scaled = Bitmap.createScaledBitmap(crop, scaledWidth, scaledHeight, true)
+        crop.recycle()
+
+        val pixels = IntArray(scaledWidth * scaledHeight)
+        scaled.getPixels(pixels, 0, scaledWidth, 0, 0, scaledWidth, scaledHeight)
+        val gray = IntArray(pixels.size)
+        for (index in pixels.indices) {
+            val color = pixels[index]
+            val red = (color shr 16) and 0xFF
+            val green = (color shr 8) and 0xFF
+            val blue = color and 0xFF
+            gray[index] = (red * 77 + green * 150 + blue * 29) shr 8
+        }
+        return scaled to gray
+    }
+
+    private fun similarity(a: IntArray, b: IntArray): Float {
+        if (a.size != b.size || a.isEmpty()) return 0f
+        var sumA = 0L
+        var sumB = 0L
+        var sumAA = 0L
+        var sumBB = 0L
+        var sumAB = 0L
+        for (index in a.indices) {
+            val x = a[index].toLong()
+            val y = b[index].toLong()
+            sumA += x
+            sumB += y
+            sumAA += x * x
+            sumBB += y * y
+            sumAB += x * y
+        }
+        val n = a.size.toLong()
+        val covariance = sumAB * n - sumA * sumB
+        val varianceA = sumAA * n - sumA * sumA
+        val varianceB = sumBB * n - sumB * sumB
+        val denominator = kotlin.math.sqrt(varianceA.toDouble() * varianceB.toDouble())
+        if (denominator < 1e-6) return 0f
+        return (covariance / denominator).toFloat()
     }
 
     private fun closeSelection(container: View) {
@@ -216,6 +335,10 @@ class BannerCaptureOverlay(
 
     private companion object {
         const val TAG = "AdSkipper"
+        const val BURST_FRAMES = 8
+        const val MAX_TEMPLATES_PER_BURST = 5
+        const val MIN_SIMILARITY = 0.5f
+        const val DUPLICATE_SIMILARITY = 0.98f
     }
 }
 
@@ -279,7 +402,7 @@ private class BannerSelectionView(
                 canvas.drawRect(rect, borderPaint)
             }
         }
-        canvas.drawText("Обведите баннер", width / 2f, 90f, textPaint)
+        canvas.drawText("Обведите вставку", width / 2f, 90f, textPaint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

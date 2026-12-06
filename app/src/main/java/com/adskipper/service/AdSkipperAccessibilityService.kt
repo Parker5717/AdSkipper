@@ -281,6 +281,117 @@ class AdSkipperAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Серия кадров для разметки анимированной вставки.
+     *
+     * Если видео стоит на паузе, приложение само снимает её: на паузе все кадры
+     * одинаковые, и накрыть анимацию нечем. Признак паузы — два подряд снимка
+     * совпадают пиксель в пиксель.
+     */
+    fun captureBannerBurst(count: Int, callback: (List<Bitmap>) -> Unit) {
+        captureLoop.stop()
+        captureFrameOnce { first ->
+            if (first == null) {
+                callback(emptyList())
+                return@captureFrameOnce
+            }
+            mainHandler.postDelayed({
+                captureFrameOnce { second ->
+                    val paused = second != null && isNearlyIdentical(first, second)
+                    second?.recycle()
+                    if (!paused) {
+                        first.recycle()
+                        collectBurst(null, count, callback)
+                        return@captureFrameOnce
+                    }
+
+                    val bounds = windowManager?.currentWindowMetrics?.bounds
+                    if (bounds == null) {
+                        first.recycle()
+                        callback(emptyList())
+                        return@captureFrameOnce
+                    }
+                    Log.i(TAG, "burst: video is paused, resuming before capture")
+                    first.recycle()
+                    gestureSeeker.tap(bounds.width() * 0.5f, bounds.height() * 0.35f) {
+                        mainHandler.postDelayed(
+                            { collectBurst(null, count, callback) },
+                            BURST_RESUME_DELAY_MS,
+                        )
+                    }
+                }
+            }, BURST_PROBE_MS)
+        }
+    }
+
+    private fun collectBurst(
+        alreadyCaptured: Bitmap?,
+        count: Int,
+        callback: (List<Bitmap>) -> Unit,
+    ) {
+        val frames = mutableListOf<Bitmap>()
+        alreadyCaptured?.let { frames += it }
+
+        fun step() {
+            if (frames.size >= count) {
+                callback(frames)
+                return
+            }
+            captureFrameOnce { bitmap ->
+                if (bitmap != null) frames += bitmap
+                mainHandler.postDelayed({ step() }, BURST_INTERVAL_MS)
+            }
+        }
+        step()
+    }
+
+    private fun captureFrameOnce(attempt: Int = 0, callback: (Bitmap?) -> Unit) {
+        takeScreenshot(
+            Display.DEFAULT_DISPLAY,
+            mainExecutor,
+            object : AccessibilityService.TakeScreenshotCallback {
+                override fun onSuccess(screenshot: AccessibilityService.ScreenshotResult) {
+                    callback(ScreenshotUtils.toSoftwareBitmap(screenshot))
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT &&
+                        attempt < 3
+                    ) {
+                        mainHandler.postDelayed({ captureFrameOnce(attempt + 1, callback) }, 380)
+                    } else {
+                        Log.w(TAG, "burst frame failed: code=$errorCode")
+                        callback(null)
+                    }
+                }
+            },
+        )
+    }
+
+    /** Совпадают ли два снимка: грубая выборка по сетке пикселей. */
+    private fun isNearlyIdentical(a: Bitmap, b: Bitmap): Boolean {
+        if (a.width != b.width || a.height != b.height) return false
+        val stride = 24
+        var different = 0
+        var total = 0
+        var y = 0
+        while (y < a.height) {
+            var x = 0
+            while (x < a.width) {
+                val pa = a.getPixel(x, y)
+                val pb = b.getPixel(x, y)
+                val delta = kotlin.math.abs(((pa shr 16) and 0xFF) - ((pb shr 16) and 0xFF)) +
+                    kotlin.math.abs(((pa shr 8) and 0xFF) - ((pb shr 8) and 0xFF)) +
+                    kotlin.math.abs((pa and 0xFF) - (pb and 0xFF))
+                if (delta > 24) different++
+                total++
+                x += stride
+            }
+            y += stride
+        }
+        return total > 0 && different.toFloat() / total < 0.01f
+    }
+
+    /**
      * Пользователь сохранил новый шаблон баннера: сбрасываем лимиты,
      * чтобы следующий кадр с этим баннером сразу перемотался.
      */
@@ -968,6 +1079,9 @@ class AdSkipperAccessibilityService : AccessibilityService() {
         private const val SEEK_COOLDOWN_MS = 3_000L
         private const val BANNER_REPEAT_SUPPRESS_MS = 5_000L
         private const val MAX_SEEKS_PER_VIDEO = 3
+        private const val BURST_PROBE_MS = 350L
+        private const val BURST_INTERVAL_MS = 340L
+        private const val BURST_RESUME_DELAY_MS = 400L
 
         val TIKTOK_PACKAGES: Set<String> = setOf(
             "com.zhiliaoapp.musically",
