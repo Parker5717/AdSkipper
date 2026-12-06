@@ -3,6 +3,7 @@ package com.adskipper.capture
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.SystemClock
 import android.util.Log
 import java.util.Locale
 
@@ -63,6 +64,30 @@ class BannerMatcher(private val context: Context) {
     }
 
     private var layoutStreak = 0
+    private val hitTimes = ArrayDeque<Long>()
+    private var lastHitName: String? = null
+
+    /**
+     * Подтверждение попадания: нужно два срабатывания одного и того же шаблона
+     * в пределах окна. Для анимированной вставки кадры подряд непохожи, поэтому
+     * окно шире одного шага съёмки (350-500 мс).
+     */
+    private fun confirmHit(name: String): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (lastHitName != name) {
+            hitTimes.clear()
+            lastHitName = name
+        }
+        hitTimes.addLast(now)
+        while (hitTimes.isNotEmpty() && now - hitTimes.first() > HIT_WINDOW_MS) {
+            hitTimes.removeFirst()
+        }
+        if (hitTimes.size >= HITS_REQUIRED) {
+            hitTimes.clear()
+            return true
+        }
+        return false
+    }
 
     @Synchronized
     fun match(bitmap: Bitmap, requireStreak: Boolean = true): BannerMatch? {
@@ -101,28 +126,46 @@ class BannerMatcher(private val context: Context) {
         }
 
         var bestName = ""
-        var bestScore = -1f
+        var topScore = -1f
+        var bestIsUser = false
         for (template in templates) {
             val score = bestScore(grayPixels, template)
-            if (score > bestScore) {
-                bestScore = score
+            if (score > topScore) {
+                topScore = score
                 bestName = template.name
+                bestIsUser = false
             }
         }
         for (template in userTemplates) {
             val score = bestScore(grayPixels, template)
-            if (score > bestScore) {
-                bestScore = score
+            if (score > topScore) {
+                topScore = score
                 bestName = template.name
+                bestIsUser = true
             }
         }
 
-        if (bestScore >= CANDIDATE_THRESHOLD) {
-            Log.i(TAG, "banner candidate: $bestName score=${format(bestScore)}")
+        // Пользовательские шаблоны сняты с анимированных вставок: кадры одного
+        // и того же ролика похожи на 0.5-0.8, а не на 0.95. Поэтому для них
+        // порог ниже, но срабатывание требует подтверждения вторым кадром.
+        val threshold = if (bestIsUser) USER_SCORE_THRESHOLD else SCORE_THRESHOLD
+
+        if (topScore >= CANDIDATE_THRESHOLD) {
+            Log.i(
+                TAG,
+                "banner candidate: $bestName score=${format(topScore)} " +
+                    "threshold=${format(threshold)} hits=${hitTimes.size}",
+            )
         }
-        if (bestScore >= SCORE_THRESHOLD) {
-            Log.i(TAG, "banner matched: $bestName score=${format(bestScore)}")
-            return BannerMatch(bestName, bestScore)
+        if (topScore >= threshold && bestName.isNotEmpty()) {
+            if (!requireStreak) {
+                return BannerMatch(bestName, topScore)
+            }
+            if (confirmHit(bestName)) {
+                Log.i(TAG, "banner matched: $bestName score=${format(topScore)}")
+                return BannerMatch(bestName, topScore)
+            }
+            return null
         }
 
         if (layoutConfirmed && LAYOUT_TRIGGER_ENABLED) {
@@ -141,6 +184,7 @@ class BannerMatcher(private val context: Context) {
     @Synchronized
     fun resetLayoutStreak() {
         layoutStreak = 0
+        hitTimes.clear()
     }
 
     private fun bestScore(gray: IntArray, template: Template): Float {
@@ -241,6 +285,9 @@ class BannerMatcher(private val context: Context) {
         const val FRAME_HEIGHT = 1170
         const val SEARCH_PX = 3
         const val SCORE_THRESHOLD = 0.85f
+        const val USER_SCORE_THRESHOLD = 0.72f
+        const val HITS_REQUIRED = 2
+        const val HIT_WINDOW_MS = 1800L
         const val CANDIDATE_THRESHOLD = 0.60f
         const val LAYOUT_THRESHOLD = 0.60f
         const val LAYOUT_CONFIRM_FRAMES = 2
