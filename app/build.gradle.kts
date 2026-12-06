@@ -1,4 +1,4 @@
-plugins {
+﻿plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -13,8 +13,8 @@ android {
         applicationId = "com.adskipper"
         minSdk = 30
         targetSdk = 34
-        versionCode = 30
-        versionName = "0.9.9"
+        versionCode = 32
+        versionName = "0.10.1"
     }
 
     buildTypes {

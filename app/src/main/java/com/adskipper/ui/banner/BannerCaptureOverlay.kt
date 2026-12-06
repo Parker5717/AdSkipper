@@ -92,6 +92,9 @@ class BannerCaptureOverlay(
 
     private fun startCapture() {
         hide()
+        // Пока идёт разметка, автопропуск молчит: иначе он перемотает видео
+        // прямо под руками и область уедет.
+        service.beginBannerCapture()
         handler.postDelayed({
             service.captureForBanner { bitmap ->
                 if (bitmap == null) {

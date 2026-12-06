@@ -1,4 +1,4 @@
-<resources>
+﻿<resources>
     <string name="app_name">AdSkipper</string>
     <string name="app_tagline">Автоматическая перемотка встроенной рекламы в TikTok</string>
     <string name="action_settings">Настройки детекции</string>
@@ -43,5 +43,5 @@
     <string name="autostart_title">Автозапуск вместе с TikTok</string>
     <string name="autostart_hint">Автоматически запускать детектор, когда TikTok открывается на переднем плане.</string>
 
-    <string name="footer_stage">Версия 0.9.9 · этап 14: серия кадров при разметке</string>
+    <string name="footer_stage">Версия 0.10.1 · этап 16: серия кадров снимает паузу сама</string>
 </resources>

@@ -63,6 +63,8 @@ class AdSkipperAccessibilityService : AccessibilityService() {
 
     private var currentTikTokPackage: String? = null
     private var currentOverlayPackage: String? = null
+    private var bannerCaptureActive = false
+    private var bannerCaptureStartedAt = 0L
     private var lastLoggedAppPackage: String? = null
     private var lastVideoSignalAt = 0L
 
@@ -277,7 +279,24 @@ class AdSkipperAccessibilityService : AccessibilityService() {
     }
 
     fun resumeAfterBannerCapture() {
+        bannerCaptureActive = false
+        bannerCaptureStartedAt = 0L
+        Log.i(TAG, "banner capture: detection resumed")
         mainHandler.postDelayed({ maybeStartCaptureLoop() }, 300)
+    }
+
+    /**
+     * Пользователь нажал разметку баннера: детекция и перемотка должны молчать,
+     * пока он выбирает область и пока идёт серия кадров. Иначе автопропуск
+     * сработает прямо во время разметки и уведёт видео.
+     */
+    fun beginBannerCapture() {
+        bannerCaptureActive = true
+        bannerCaptureStartedAt = SystemClock.elapsedRealtime()
+        captureLoop.stop()
+        visualAdDetector.reset()
+        bannerMatcher.resetLayoutStreak()
+        Log.i(TAG, "banner capture: detection paused")
     }
 
     /**
@@ -285,10 +304,19 @@ class AdSkipperAccessibilityService : AccessibilityService() {
      *
      * Если видео стоит на паузе, приложение само снимает её: на паузе все кадры
      * одинаковые, и накрыть анимацию нечем. Признак паузы — два подряд снимка
-     * совпадают пиксель в пиксель.
+     * совпадают. Если паузу распознать не удалось, но серия всё равно вышла
+     * из одинаковых кадров, приложение снимает паузу и повторяет съёмку.
      */
     fun captureBannerBurst(count: Int, callback: (List<Bitmap>) -> Unit) {
         captureLoop.stop()
+        captureBurstProbe(count, retried = false, callback)
+    }
+
+    private fun captureBurstProbe(
+        count: Int,
+        retried: Boolean,
+        callback: (List<Bitmap>) -> Unit,
+    ) {
         captureFrameOnce { first ->
             if (first == null) {
                 callback(emptyList())
@@ -298,38 +326,54 @@ class AdSkipperAccessibilityService : AccessibilityService() {
                 captureFrameOnce { second ->
                     val paused = second != null && isNearlyIdentical(first, second)
                     second?.recycle()
-                    if (!paused) {
-                        first.recycle()
-                        collectBurst(null, count, callback)
-                        return@captureFrameOnce
-                    }
-
-                    val bounds = windowManager?.currentWindowMetrics?.bounds
-                    if (bounds == null) {
-                        first.recycle()
-                        callback(emptyList())
-                        return@captureFrameOnce
-                    }
-                    Log.i(TAG, "burst: video is paused, resuming before capture")
                     first.recycle()
-                    gestureSeeker.tap(bounds.width() * 0.5f, bounds.height() * 0.35f) {
-                        mainHandler.postDelayed(
-                            { collectBurst(null, count, callback) },
-                            BURST_RESUME_DELAY_MS,
-                        )
+
+                    if (paused) {
+                        Log.i(TAG, "burst: video is paused, resuming before capture")
+                        resumeVideoThen {
+                            collectBurst(count) { frames ->
+                                finishBurst(frames, count, retried, callback)
+                            }
+                        }
+                    } else {
+                        collectBurst(count) { frames ->
+                            finishBurst(frames, count, retried, callback)
+                        }
                     }
                 }
             }, BURST_PROBE_MS)
         }
     }
 
-    private fun collectBurst(
-        alreadyCaptured: Bitmap?,
+    /** Серия вышла одинаковой — значит пауза всё-таки была: снимаем и повторяем. */
+    private fun finishBurst(
+        frames: List<Bitmap>,
         count: Int,
+        retried: Boolean,
         callback: (List<Bitmap>) -> Unit,
     ) {
+        if (!retried && frames.size >= 2 && isNearlyIdentical(frames.first(), frames.last())) {
+            Log.i(TAG, "burst: frames did not change, resuming video and shooting again")
+            frames.forEach { it.recycle() }
+            resumeVideoThen { captureBurstProbe(count, retried = true, callback) }
+            return
+        }
+        callback(frames)
+    }
+
+    private fun resumeVideoThen(action: () -> Unit) {
+        val bounds = windowManager?.currentWindowMetrics?.bounds
+        if (bounds == null) {
+            action()
+            return
+        }
+        gestureSeeker.tap(bounds.width() * 0.5f, bounds.height() * 0.35f) {
+            mainHandler.postDelayed(action, BURST_RESUME_DELAY_MS)
+        }
+    }
+
+    private fun collectBurst(count: Int, callback: (List<Bitmap>) -> Unit) {
         val frames = mutableListOf<Bitmap>()
-        alreadyCaptured?.let { frames += it }
 
         fun step() {
             if (frames.size >= count) {
@@ -388,7 +432,7 @@ class AdSkipperAccessibilityService : AccessibilityService() {
             }
             y += stride
         }
-        return total > 0 && different.toFloat() / total < 0.01f
+        return total > 0 && different.toFloat() / total < STATIC_FRAME_RATIO
     }
 
     /**
@@ -575,6 +619,7 @@ class AdSkipperAccessibilityService : AccessibilityService() {
     private fun maybeStartCaptureLoop() {
         if (seekTestInProgress) return
         if (seekControllerRunning) return
+        if (isBannerCaptureActive()) return
         if (!autoStartEnabled) return
         if (!currentSettings.detectionEnabled) return
         if (currentTikTokPackage == null) return
@@ -582,6 +627,18 @@ class AdSkipperAccessibilityService : AccessibilityService() {
         if (calibrationOverlay != null) return
         if (captureLoop.isBlockedBySecureWindow()) return
         captureLoop.start()
+    }
+
+    /** Флаг разметки, который сам снимается, если инструмент почему-то завис. */
+    private fun isBannerCaptureActive(): Boolean {
+        if (!bannerCaptureActive) return false
+        if (SystemClock.elapsedRealtime() - bannerCaptureStartedAt < BANNER_CAPTURE_TIMEOUT_MS) {
+            return true
+        }
+        Log.w(TAG, "banner capture: stuck for too long, resuming detection")
+        bannerCaptureActive = false
+        bannerCaptureStartedAt = 0L
+        return false
     }
 
     private fun onFrameCaptured(bitmap: Bitmap, timestamp: Long) {
@@ -710,6 +767,10 @@ class AdSkipperAccessibilityService : AccessibilityService() {
         if (seekControllerRunning) return
         if (seekTestInProgress) return
         if (calibrationOverlay != null) return
+        if (isBannerCaptureActive()) {
+            Log.i(TAG, "SEEK skipped: banner capture active")
+            return
+        }
         if (detection.banner != null && detection.match == null &&
             SystemClock.elapsedRealtime() - lastBannerSkipAt < BANNER_REPEAT_SUPPRESS_MS
         ) {
@@ -1082,6 +1143,8 @@ class AdSkipperAccessibilityService : AccessibilityService() {
         private const val BURST_PROBE_MS = 350L
         private const val BURST_INTERVAL_MS = 340L
         private const val BURST_RESUME_DELAY_MS = 400L
+        private const val BANNER_CAPTURE_TIMEOUT_MS = 60_000L
+        private const val STATIC_FRAME_RATIO = 0.04f
 
         val TIKTOK_PACKAGES: Set<String> = setOf(
             "com.zhiliaoapp.musically",
