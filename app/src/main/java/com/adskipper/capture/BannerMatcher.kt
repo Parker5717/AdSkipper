@@ -125,9 +125,15 @@ class BannerMatcher(private val context: Context) {
             return BannerMatch(bestName, bestScore)
         }
 
-        if (layoutConfirmed) {
+        if (layoutConfirmed && LAYOUT_TRIGGER_ENABLED) {
             Log.i(TAG, "banner matched: layout score=${format(layoutScore)}")
             return BannerMatch("layout", layoutScore)
+        }
+        if (layoutConfirmed) {
+            Log.i(
+                TAG,
+                "banner ignored: layout score=${format(layoutScore)} (trigger disabled)",
+            )
         }
         return null
     }
@@ -238,6 +244,16 @@ class BannerMatcher(private val context: Context) {
         const val CANDIDATE_THRESHOLD = 0.60f
         const val LAYOUT_THRESHOLD = 0.60f
         const val LAYOUT_CONFIRM_FRAMES = 2
+
+        /**
+         * Общий layout-детектор задумывался как ловушка для новых брендов, но
+         * на насыщенном видео (игровые нарезки, высококонтрастные кадры) он
+         * набирает 0.93-1.00 просто за счёт плотности рёбер: любая сцена с
+         * множеством контуров покрывает маску целиком. Пока триггер выключен —
+         * баннеры ловятся шаблонами брендов, пользовательскими шаблонами и OCR.
+         * Счёт всё равно считается и пишется в лог для будущей калибровки.
+         */
+        const val LAYOUT_TRIGGER_ENABLED = false
 
         val TEMPLATE_SPECS = listOf(
             TemplateSpec(

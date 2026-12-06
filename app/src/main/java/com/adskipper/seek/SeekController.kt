@@ -2,6 +2,7 @@ package com.adskipper.seek
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
+import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import com.adskipper.capture.BannerMatch
@@ -47,6 +48,7 @@ class SeekController(
     private var screenWidth = 0
     private var screenHeight = 0
     private var playing = true
+    private var lastScreenshotAt = 0L
 
     suspend fun run(
         calibration: ProgressBarCalibration,
@@ -213,6 +215,14 @@ class SeekController(
         val initial = fresh ?: initialThumb
         if (initial == null) {
             return fail("initial thumb not found", probes, lastKeyword, lastText)
+        }
+        if (fresh != null && initialThumb != null && abs(fresh - initialThumb) > MAX_THUMB_DRIFT) {
+            return fail(
+                "thumb unstable: detected=$initialThumb now=$fresh",
+                probes,
+                lastKeyword,
+                lastText,
+            )
         }
         if (initial < EDGE_SAFE_FRACTION) {
             return fail("thumb at edge: $initial", probes, lastKeyword, lastText)
@@ -386,6 +396,12 @@ class SeekController(
             Log.w(TAG, "SKIP refused: thumb at edge now=${hit.fraction}")
             return false
         }
+        // Пока видео играет, ползунок не может уехать назад. Резкий провал
+        // означает, что детектор зацепился за блик в кадре, а не за полосу.
+        if (hit.fraction < assumed - MAX_BACKWARD_READ) {
+            Log.w(TAG, "SKIP refused: thumb read dropped $assumed -> ${hit.fraction}")
+            return false
+        }
 
         val ok = dragFromHit(hit, assumed, target, calibration, FAST_DRAG_MS, forwardOnly)
         if (!ok) return false
@@ -486,6 +502,13 @@ class SeekController(
 
     private suspend fun captureSoftwareBitmap(): Bitmap? {
         for (attempt in 0 until SCREENSHOT_ATTEMPTS) {
+            // AOSP держит лимит 333 мс между скриншотами: без этой паузы
+            // половина запросов отваливается с ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT.
+            val sinceLast = SystemClock.elapsedRealtime() - lastScreenshotAt
+            val wait = MIN_SCREENSHOT_INTERVAL_MS - sinceLast
+            if (wait > 0) delay(wait)
+            lastScreenshotAt = SystemClock.elapsedRealtime()
+
             val result = takeScreenshotResult()
             if (result != null) {
                 val bitmap = ScreenshotUtils.toSoftwareBitmap(result)
@@ -582,6 +605,9 @@ class SeekController(
         const val MIN_SEEK_DELTA = 0.005f
         const val MAX_FRACTION = 0.99f
         const val BACKWARD_WARN = 0.02f
+        const val MAX_THUMB_DRIFT = 0.25f
+        const val MAX_BACKWARD_READ = 0.25f
+        const val MIN_SCREENSHOT_INTERVAL_MS = 350L
         const val PAUSE_SETTLE_MS = 300L
         const val SEEK_SETTLE_MS = 500L
         const val SCREENSHOT_RETRY_MS = 400L

@@ -82,7 +82,7 @@ class LayoutMatcher(context: Context) {
 
         val frameScore = frameCovered.toFloat() / frameCount.coerceAtLeast(1)
         val interiorScore = interiorCovered.toFloat() / interiorCount.coerceAtLeast(1)
-        if (frameScore >= 0.4f) {
+        if (frameScore >= 0.7f) {
             Log.i(
                 TAG,
                 "layout frame=${format(frameScore)} interior=${format(interiorScore)}",

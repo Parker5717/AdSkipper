@@ -13,8 +13,8 @@ android {
         applicationId = "com.adskipper"
         minSdk = 30
         targetSdk = 34
-        versionCode = 26
-        versionName = "0.9.5"
+        versionCode = 28
+        versionName = "0.9.7"
     }
 
     buildTypes {
