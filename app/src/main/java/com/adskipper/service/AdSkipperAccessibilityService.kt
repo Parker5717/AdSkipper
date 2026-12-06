@@ -23,6 +23,7 @@ import com.adskipper.data.AdSkipperSettings
 import com.adskipper.data.ProgressBarCalibration
 import com.adskipper.data.SettingsRepository
 import com.adskipper.gesture.GestureSeeker
+import com.adskipper.notifications.BannerButtonNotifier
 import com.adskipper.ocr.AdDetection
 import com.adskipper.ocr.AdDetector
 import com.adskipper.ocr.KeywordMatcher
@@ -65,6 +66,7 @@ class AdSkipperAccessibilityService : AccessibilityService() {
     private var currentOverlayPackage: String? = null
     private var bannerCaptureActive = false
     private var bannerCaptureStartedAt = 0L
+    private var bannerNotificationShown = false
     private var lastLoggedAppPackage: String? = null
     private var lastVideoSignalAt = 0L
 
@@ -135,6 +137,7 @@ class AdSkipperAccessibilityService : AccessibilityService() {
                 currentSettings = settings
                 autoStartEnabled = settings.autoStartEnabled
                 adDetector.setRequiredConsecutiveFrames(settings.requiredConsecutiveFrames)
+                syncBannerButtonNotification(settings.bannerCaptureButtonEnabled)
 
                 if (firstEmission) {
                     firstEmission = false
@@ -276,6 +279,28 @@ class AdSkipperAccessibilityService : AccessibilityService() {
                 }
             },
         )
+    }
+
+    /**
+     * Пользователь выключил кнопку разметки прямо из уведомления.
+     */
+    fun onBannerButtonDisabled() {
+        mainHandler.post {
+            bannerCapture.hide()
+            bannerNotificationShown = false
+            BannerButtonNotifier.hide(this)
+        }
+    }
+
+    /** Уведомление живёт ровно столько, сколько включена кнопка ◎. */
+    private fun syncBannerButtonNotification(enabled: Boolean) {
+        if (enabled == bannerNotificationShown) return
+        bannerNotificationShown = enabled
+        if (enabled) {
+            BannerButtonNotifier.show(this)
+        } else {
+            BannerButtonNotifier.hide(this)
+        }
     }
 
     fun resumeAfterBannerCapture() {

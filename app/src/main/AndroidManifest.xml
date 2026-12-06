@@ -4,6 +4,9 @@
     <!-- Нужно для системного диалога ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- Уведомление с кнопкой отключения разметки. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- Android 11+ package visibility: без этого getLaunchIntentForPackage(TikTok) = null. -->
     <queries>
         <package android:name="com.zhiliaoapp.musically" />
@@ -39,6 +42,10 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
+        <receiver
+            android:name=".notifications.BannerButtonReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>
