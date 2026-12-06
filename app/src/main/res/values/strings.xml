@@ -1,0 +1,47 @@
+<resources>
+    <string name="app_name">AdSkipper</string>
+    <string name="app_tagline">Автоматическая перемотка встроенной рекламы в TikTok</string>
+    <string name="action_settings">Настройки детекции</string>
+
+    <string name="accessibility_service_label">AdSkipper</string>
+    <string name="accessibility_service_description">Следит за тем, какое приложение открыто на экране, и определяет момент, когда в TikTok заканчивается встроенная реклама, чтобы перемотать её. Данные обрабатываются только на устройстве.</string>
+
+    <string name="step_accessibility_title">1. Включите спецвозможности</string>
+    <string name="step_accessibility_body">Спецвозможности позволяют приложению видеть, какое приложение открыто на экране, и перематывать видео. Найдите AdSkipper в списке и включите его.</string>
+    <string name="action_enable_accessibility">Включить спецвозможности</string>
+    <string name="accessibility_settings_unavailable">Не удалось открыть настройки спецвозможностей. Откройте их вручную в настройках системы.</string>
+
+    <string name="step_battery_title">2. Отключите оптимизацию батареи</string>
+    <string name="step_battery_body">Иначе система может остановить сервис, когда TikTok свёрнут или экран погашен. Если оптимизация уже отключена, приложение сообщит об этом.</string>
+    <string name="action_disable_battery_optimization">Отключить оптимизацию батареи</string>
+    <string name="battery_optimization_already_disabled">Оптимизация батареи уже отключена</string>
+    <string name="battery_optimization_unavailable">Не удалось открыть настройки батареи. Отключите оптимизацию вручную в настройках системы.</string>
+
+    <string name="calibration_title">Калибровка полосы прогресса</string>
+    <string name="calibration_not_set">Не настроена. Без калибровки перемотка работать не будет.</string>
+    <string name="calibration_value">Y %1$d%% · X %2$d%%–%3$d%%</string>
+    <string name="action_calibrate">Калибровать</string>
+    <string name="calibration_service_disabled">Сначала включите спецвозможности AdSkipper</string>
+    <string name="calibration_tiktok_not_found">TikTok не найден на устройстве</string>
+    <string name="calibration_tiktok_open_failed">TikTok не открылся. Попробуйте ещё раз.</string>
+    <string name="calibration_overlay_failed">Не удалось показать экран калибровки</string>
+    <string name="calibration_saved">Калибровка сохранена</string>
+    <string name="calibration_overlay_title">Калибровка полосы прогресса</string>
+    <string name="calibration_overlay_hint">Совместите зелёную линию с полосой прогресса TikTok. Кружки по краям — начало и конец полосы.</string>
+    <string name="action_save">Сохранить</string>
+    <string name="action_test_seek">Тест 50%</string>
+    <string name="action_close">Закрыть</string>
+    <string name="seek_test_completed">Тест: перемотка выполнена</string>
+    <string name="seek_test_cancelled">Тест: жест отменён</string>
+    <string name="seek_not_calibrated">Сначала откалибруйте полосу прогресса</string>
+    <string name="seek_failed">Не удалось выполнить перемотку</string>
+    <string name="seek_tiktok_not_foreground">TikTok не на переднем плане</string>
+    <string name="seek_thumb_not_found">Не удалось найти ползунок на полосе</string>
+    <string name="seek_thumb_at_edge">Ползунок у края экрана. Подождите пару секунд и повторите тест.</string>
+    <string name="seek_screenshot_failed">Не удалось получить кадр экрана</string>
+
+    <string name="autostart_title">Автозапуск вместе с TikTok</string>
+    <string name="autostart_hint">Автоматически запускать детектор, когда TikTok открывается на переднем плане.</string>
+
+    <string name="footer_stage">Версия 0.9.4 · этап 9: тумблер кнопки</string>
+</resources>

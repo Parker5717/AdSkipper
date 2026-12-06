@@ -1,0 +1,36 @@
+# Gradle
+.gradle/
+.gradle-bootstrap/
+.wrapper-tmp/
+build/
+
+# Android Studio
+.idea/
+*.iml
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Kotlin
+.kotlin/
+
+# Local toolchains (optional SDK bootstrap)
+.android-sdk/
+.android-user/
+.sdk-bootstrap/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# APK deliverables
+*.apk
+
+# Local debugging artifacts (screenshots, adb dumps, scratch scripts)
+/*.png
+/*.py
+/*.xml
+/*.log
+/.probe/
+/build.log
