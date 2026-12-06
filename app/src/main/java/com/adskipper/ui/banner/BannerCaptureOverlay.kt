@@ -21,6 +21,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.adskipper.capture.BannerMatcher
+import com.adskipper.capture.BannerNcc
 import com.adskipper.capture.BannerTemplateStore
 import com.adskipper.service.AdSkipperAccessibilityService
 import android.graphics.Rect
@@ -222,8 +223,11 @@ class BannerCaptureOverlay(
     }
 
     /**
-     * Сохраняет до [MAX_TEMPLATES_PER_BURST] разных кадров одной вставки.
-     * Кадры, где сцена уже сменилась, и почти одинаковые дубли отбрасываются.
+     * Сохраняет до [MAX_TEMPLATES_PER_BURST] кадров одной вставки.
+     *
+     * Вставка обычно въезжает или сдвигается, поэтому для каждого кадра
+     * отдельно ищется смещение относительно первого. Иначе все кадры хранятся
+     * в одной и той же рамке, но с разным содержимым — и не совпадают ни с чем.
      */
     private fun saveBurst(
         frames: List<Bitmap>,
@@ -233,43 +237,137 @@ class BannerCaptureOverlay(
         bottom: Int,
         scale: Float,
     ): Int {
+        val x = (left * scale).roundToInt().coerceIn(0, SCALED_WIDTH - 8)
+        val y = (top * scale).roundToInt().coerceIn(0, SCALED_HEIGHT - 8)
+        val width = ((right - left) * scale).roundToInt().coerceIn(8, SCALED_WIDTH - x)
+        val height = ((bottom - top) * scale).roundToInt().coerceIn(8, SCALED_HEIGHT - y)
+
+        val scaled = frames.mapNotNull { frame ->
+            runCatching { Bitmap.createScaledBitmap(frame, SCALED_WIDTH, SCALED_HEIGHT, true) }
+                .getOrNull()
+        }
+        if (scaled.isEmpty()) return 0
+
         val stamp = System.currentTimeMillis()
         val store = BannerTemplateStore(service)
+        val baseGray = cropGray(grayOf(scaled[0]), x, y, width, height) ?: return 0
+        val (baseSum, baseSumSq) = BannerNcc.stats(baseGray)
+
         var kept = 0
-        var firstGray: IntArray? = null
-        var lastGray: IntArray? = null
-
-        for (frame in frames) {
+        var previousGray: IntArray? = null
+        for (index in scaled.indices) {
             if (kept >= MAX_TEMPLATES_PER_BURST) break
-            val prepared = prepare(frame, left, top, right, bottom, scale) ?: continue
-            val gray = prepared.second
-
-            val reference = firstGray
-            if (reference == null) {
-                firstGray = gray
+            val frame = scaled[index]
+            val frameGray = grayOf(frame)
+            val offset = if (index == 0) {
+                Offset(0, 0, 1f)
             } else {
-                if (similarity(reference, gray) < MIN_SIMILARITY) {
-                    prepared.first.recycle()
-                    continue
-                }
-                val previous = lastGray
-                if (previous != null && similarity(previous, gray) > DUPLICATE_SIMILARITY) {
-                    prepared.first.recycle()
-                    continue
-                }
+                findOffset(frameGray, baseGray, baseSum, baseSumSq, x, y, width, height)
             }
+            if (offset.score < MIN_SIMILARITY) continue
 
-            store.save(
-                name = "user_${stamp}_$kept",
-                bitmap = prepared.first,
-                x = (left * scale).roundToInt(),
-                y = (top * scale).roundToInt(),
-            )
-            prepared.first.recycle()
-            lastGray = gray
+            val ox = (x + offset.dx).coerceIn(0, SCALED_WIDTH - width)
+            val oy = (y + offset.dy).coerceIn(0, SCALED_HEIGHT - height)
+            val gray = cropGray(frameGray, ox, oy, width, height) ?: continue
+            val previous = previousGray
+            if (previous != null && similarity(previous, gray) > DUPLICATE_SIMILARITY) continue
+
+            val crop = Bitmap.createBitmap(frame, ox, oy, width, height)
+            store.save(name = "user_${stamp}_$kept", bitmap = crop, x = ox, y = oy)
+            crop.recycle()
+            previousGray = gray
             kept++
         }
+        scaled.forEach { if (!it.isRecycled) it.recycle() }
         return kept
+    }
+
+    private fun findOffset(
+        frameGray: IntArray,
+        template: IntArray,
+        templateSum: Long,
+        templateSumSq: Long,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+    ): Offset {
+        var best = Offset(0, 0, -1f)
+        var dy = -BURST_SEARCH_PX
+        while (dy <= BURST_SEARCH_PX) {
+            var dx = -BURST_SEARCH_PX
+            while (dx <= BURST_SEARCH_PX) {
+                val score = scoreAt(
+                    frameGray, template, templateSum, templateSumSq,
+                    x + dx, y + dy, width, height,
+                )
+                if (score != null && score > best.score) best = Offset(dx, dy, score)
+                dx += BURST_SEARCH_STEP
+            }
+            dy += BURST_SEARCH_STEP
+        }
+        if (best.score < 0f) return Offset(0, 0, 0f)
+
+        val coarseX = best.dx
+        val coarseY = best.dy
+        for (ry in -BURST_SEARCH_STEP..BURST_SEARCH_STEP) {
+            for (rx in -BURST_SEARCH_STEP..BURST_SEARCH_STEP) {
+                val score = scoreAt(
+                    frameGray, template, templateSum, templateSumSq,
+                    x + coarseX + rx, y + coarseY + ry, width, height,
+                ) ?: continue
+                if (score > best.score) best = Offset(coarseX + rx, coarseY + ry, score)
+            }
+        }
+        return best
+    }
+
+    private fun scoreAt(
+        frameGray: IntArray,
+        template: IntArray,
+        templateSum: Long,
+        templateSumSq: Long,
+        ox: Int,
+        oy: Int,
+        width: Int,
+        height: Int,
+    ): Float? {
+        if (ox < 0 || oy < 0) return null
+        if (ox + width > SCALED_WIDTH || oy + height > SCALED_HEIGHT) return null
+        return BannerNcc.score(
+            frame = frameGray,
+            frameWidth = SCALED_WIDTH,
+            template = template,
+            templateWidth = width,
+            templateHeight = height,
+            offsetX = ox,
+            offsetY = oy,
+            templateSum = templateSum,
+            templateSumSq = templateSumSq,
+        )
+    }
+
+    private fun grayOf(bitmap: Bitmap): IntArray {
+        val pixels = IntArray(SCALED_WIDTH * SCALED_HEIGHT)
+        bitmap.getPixels(pixels, 0, SCALED_WIDTH, 0, 0, SCALED_WIDTH, SCALED_HEIGHT)
+        val gray = IntArray(pixels.size)
+        for (index in pixels.indices) {
+            val color = pixels[index]
+            val red = (color shr 16) and 0xFF
+            val green = (color shr 8) and 0xFF
+            val blue = color and 0xFF
+            gray[index] = (red * 77 + green * 150 + blue * 29) shr 8
+        }
+        return gray
+    }
+
+    private fun cropGray(source: IntArray, x: Int, y: Int, width: Int, height: Int): IntArray? {
+        if (x < 0 || y < 0 || x + width > SCALED_WIDTH || y + height > SCALED_HEIGHT) return null
+        val out = IntArray(width * height)
+        for (row in 0 until height) {
+            System.arraycopy(source, (y + row) * SCALED_WIDTH + x, out, row * width, width)
+        }
+        return out
     }
 
     private fun prepare(
@@ -342,7 +440,13 @@ class BannerCaptureOverlay(
         const val MAX_TEMPLATES_PER_BURST = 5
         const val MIN_SIMILARITY = 0.5f
         const val DUPLICATE_SIMILARITY = 0.98f
+        const val SCALED_WIDTH = 540
+        const val SCALED_HEIGHT = 1170
+        const val BURST_SEARCH_PX = 24
+        const val BURST_SEARCH_STEP = 4
     }
+
+    private data class Offset(val dx: Int, val dy: Int, val score: Float)
 }
 
 /**

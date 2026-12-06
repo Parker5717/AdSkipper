@@ -1,4 +1,4 @@
-package com.adskipper.capture
+﻿package com.adskipper.capture
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -65,19 +65,18 @@ class BannerMatcher(private val context: Context) {
 
     private var layoutStreak = 0
     private val hitTimes = ArrayDeque<Long>()
-    private var lastHitName: String? = null
+    private var lastBestLogAt = 0L
 
     /**
-     * Подтверждение попадания: нужно два срабатывания одного и того же шаблона
-     * в пределах окна. Для анимированной вставки кадры подряд непохожи, поэтому
-     * окно шире одного шага съёмки (350-500 мс).
+     * Подтверждение попадания: два срабатывания в пределах окна.
+     *
+     * Считать нужно именно любые попадания, а не попадания одного и того же
+     * шаблона: кадры анимированной вставки совпадают по очереди с разными
+     * сохранёнными кадрами (0.64, 0.68, 0.82...), и требование «тот же шаблон»
+     * сбрасывало счётчик на каждом кадре — детекция не срабатывала никогда.
      */
-    private fun confirmHit(name: String): Boolean {
+    private fun confirmHit(): Boolean {
         val now = SystemClock.elapsedRealtime()
-        if (lastHitName != name) {
-            hitTimes.clear()
-            lastHitName = name
-        }
         hitTimes.addLast(now)
         while (hitTimes.isNotEmpty() && now - hitTimes.first() > HIT_WINDOW_MS) {
             hitTimes.removeFirst()
@@ -128,12 +127,14 @@ class BannerMatcher(private val context: Context) {
         var bestName = ""
         var topScore = -1f
         var bestIsUser = false
+        var bestTemplate: Template? = null
         for (template in templates) {
             val score = bestScore(grayPixels, template)
             if (score > topScore) {
                 topScore = score
                 bestName = template.name
                 bestIsUser = false
+                bestTemplate = template
             }
         }
         for (template in userTemplates) {
@@ -142,6 +143,7 @@ class BannerMatcher(private val context: Context) {
                 topScore = score
                 bestName = template.name
                 bestIsUser = true
+                bestTemplate = template
             }
         }
 
@@ -149,6 +151,27 @@ class BannerMatcher(private val context: Context) {
         // и того же ролика похожи на 0.5-0.8, а не на 0.95. Поэтому для них
         // порог ниже, но срабатывание требует подтверждения вторым кадром.
         val threshold = if (bestIsUser) USER_SCORE_THRESHOLD else SCORE_THRESHOLD
+
+        // Карточка всплывает не всегда в той же точке экрана: если счёт уже
+        // близок к порогу, доискиваем со сдвигом до ±WIDE_SEARCH_PX, прежде
+        // чем объявить промах.
+        val candidate = bestTemplate
+        if (candidate != null && topScore < threshold && topScore >= WIDE_TRIGGER) {
+            val wide = wideScore(grayPixels, candidate, topScore)
+            if (wide > topScore) {
+                Log.i(
+                    TAG,
+                    "banner wide search: $bestName ${format(topScore)} -> ${format(wide)}",
+                )
+                topScore = wide
+            }
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBestLogAt >= BEST_LOG_INTERVAL_MS) {
+            lastBestLogAt = now
+            Log.i(TAG, "match best: ${bestName.ifEmpty { "-" }} ${format(topScore)}")
+        }
 
         if (topScore >= CANDIDATE_THRESHOLD) {
             Log.i(
@@ -161,7 +184,7 @@ class BannerMatcher(private val context: Context) {
             if (!requireStreak) {
                 return BannerMatch(bestName, topScore)
             }
-            if (confirmHit(bestName)) {
+            if (confirmHit()) {
                 Log.i(TAG, "banner matched: $bestName score=${format(topScore)}")
                 return BannerMatch(bestName, topScore)
             }
@@ -190,26 +213,55 @@ class BannerMatcher(private val context: Context) {
     private fun bestScore(gray: IntArray, template: Template): Float {
         var best = -1f
         for (dy in -SEARCH_PX..SEARCH_PX) {
-            val oy = template.y + dy
-            if (oy < 0 || oy + template.height > FRAME_HEIGHT) continue
             for (dx in -SEARCH_PX..SEARCH_PX) {
-                val ox = template.x + dx
-                if (ox < 0 || ox + template.width > FRAME_WIDTH) continue
-                val score = BannerNcc.score(
-                    frame = gray,
-                    frameWidth = FRAME_WIDTH,
-                    template = template.pixels,
-                    templateWidth = template.width,
-                    templateHeight = template.height,
-                    offsetX = ox,
-                    offsetY = oy,
-                    templateSum = template.sum,
-                    templateSumSq = template.sumSq,
-                )
+                val score = scoreAt(gray, template, template.x + dx, template.y + dy) ?: continue
                 if (score > best) best = score
             }
         }
         return best
+    }
+
+    /**
+     * Грубый проход по широкому окну (шаг [WIDE_STEP]), затем уточнение вокруг
+     * лучшей точки. Нужен, когда карточка всплыла со сдвигом в десяток пикселей.
+     */
+    private fun wideScore(gray: IntArray, template: Template, seed: Float): Float {
+        var best = seed
+        var bestX = template.x
+        var bestY = template.y
+        for (dy in -WIDE_SEARCH_PX..WIDE_SEARCH_PX step WIDE_STEP) {
+            for (dx in -WIDE_SEARCH_PX..WIDE_SEARCH_PX step WIDE_STEP) {
+                val score = scoreAt(gray, template, template.x + dx, template.y + dy) ?: continue
+                if (score > best) {
+                    best = score
+                    bestX = template.x + dx
+                    bestY = template.y + dy
+                }
+            }
+        }
+        for (dy in -WIDE_STEP..WIDE_STEP) {
+            for (dx in -WIDE_STEP..WIDE_STEP) {
+                val score = scoreAt(gray, template, bestX + dx, bestY + dy) ?: continue
+                if (score > best) best = score
+            }
+        }
+        return best
+    }
+
+    private fun scoreAt(gray: IntArray, template: Template, ox: Int, oy: Int): Float? {
+        if (ox < 0 || oy < 0) return null
+        if (ox + template.width > FRAME_WIDTH || oy + template.height > FRAME_HEIGHT) return null
+        return BannerNcc.score(
+            frame = gray,
+            frameWidth = FRAME_WIDTH,
+            template = template.pixels,
+            templateWidth = template.width,
+            templateHeight = template.height,
+            offsetX = ox,
+            offsetY = oy,
+            templateSum = template.sum,
+            templateSumSq = template.sumSq,
+        )
     }
 
     private fun toGrayscale(pixels: IntArray, output: IntArray) {
@@ -284,8 +336,12 @@ class BannerMatcher(private val context: Context) {
         const val FRAME_WIDTH = 540
         const val FRAME_HEIGHT = 1170
         const val SEARCH_PX = 3
+        const val WIDE_SEARCH_PX = 12
+        const val WIDE_STEP = 2
+        const val WIDE_TRIGGER = 0.40f
+        const val BEST_LOG_INTERVAL_MS = 2500L
         const val SCORE_THRESHOLD = 0.85f
-        const val USER_SCORE_THRESHOLD = 0.72f
+        const val USER_SCORE_THRESHOLD = 0.60f
         const val HITS_REQUIRED = 2
         const val HIT_WINDOW_MS = 1800L
         const val CANDIDATE_THRESHOLD = 0.60f

@@ -1,5 +1,6 @@
 package com.adskipper.ocr
 
+import com.adskipper.data.GENERIC_KEYWORDS
 import java.util.Locale
 
 data class KeywordMatch(
@@ -92,6 +93,11 @@ object KeywordMatcher {
         for (keyword in keywords) {
             val normalizedKeyword = normalize(keyword)
             if (normalizedKeyword.length < MIN_KEYWORD_LENGTH) continue
+            // Слова вроде `games` встречаются в обычных подписях и хештегах:
+            // совпадение по ним — это ложное срабатывание, а не реклама.
+            if (normalizedKeyword in GENERIC_KEYWORDS || keyword.lowercase(Locale.ROOT) in GENERIC_KEYWORDS) {
+                continue
+            }
             if (normalizedText.contains(normalizedKeyword)) {
                 return KeywordMatch(
                     keyword = keyword,

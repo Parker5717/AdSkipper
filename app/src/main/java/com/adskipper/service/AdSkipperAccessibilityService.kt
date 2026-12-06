@@ -131,6 +131,10 @@ class AdSkipperAccessibilityService : AccessibilityService() {
         Log.i(TAG, "service connected")
 
         serviceScope.launch {
+            runCatching { settingsRepository.pruneGenericKeywords() }
+        }
+
+        serviceScope.launch {
             var firstEmission = true
             settingsRepository.settingsFlow.collect { settings ->
                 val previous = currentSettings

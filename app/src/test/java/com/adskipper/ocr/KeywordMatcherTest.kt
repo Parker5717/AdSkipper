@@ -113,4 +113,35 @@ class KeywordMatcherTest {
             ),
         )
     }
+
+    @Test
+    fun `generic words never match`() {
+        // «games» в подписи обычного ролика — не реклама. Именно это слово
+        // давало ложные перемотки на каждом втором видео.
+        assertNull(
+            KeywordMatcher.findMatch(
+                text = "Лучшие #games 2024 — прохождение",
+                keywords = setOf("games"),
+            ),
+        )
+        assertNull(
+            KeywordMatcher.findMatch(
+                text = "random games сборник",
+                keywords = setOf("random", "games"),
+            ),
+        )
+        assertNull(
+            KeywordMatcher.findMatch(
+                text = "RandomGames — кейсы CS2",
+                keywords = setOf("randomgames"),
+            ),
+        )
+        // А конкретный бренд по-прежнему ловится.
+        assertNotNull(
+            KeywordMatcher.findMatch(
+                text = "BeeCase — открывай кейсы",
+                keywords = setOf("beecase"),
+            ),
+        )
+    }
 }

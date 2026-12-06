@@ -16,6 +16,7 @@ import java.io.IOException
 import java.util.Locale
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -63,9 +64,22 @@ class SettingsRepository(private val context: Context) {
     suspend fun addKeyword(keyword: String) {
         val value = normalizeKeyword(keyword)
         if (value.length < MIN_KEYWORD_LENGTH) return
+        if (value in GENERIC_KEYWORDS) return
         edit { preferences ->
             val current = preferences[KEYWORDS] ?: DEFAULT_KEYWORDS
             preferences[KEYWORDS] = current + value
+        }
+    }
+
+    /**
+     * Убирает из сохранённого списка слова, которые уже не годятся в ключевые
+     * (например, `games` — оно ловило любое видео с этим словом).
+     */
+    suspend fun pruneGenericKeywords() {
+        val current = settingsFlow.first().keywords
+        val cleaned = sanitizeKeywords(current)
+        if (cleaned != current) {
+            edit { it[KEYWORDS] = cleaned }
         }
     }
 
@@ -246,5 +260,5 @@ private fun normalizeKeyword(input: String): String =
 
 private fun sanitizeKeywords(values: Set<String>): Set<String> =
     values.mapNotNull { value ->
-        normalizeKeyword(value).takeIf { it.length >= 3 }
+        normalizeKeyword(value).takeIf { it.length >= 3 && it !in GENERIC_KEYWORDS }
     }.toSet()
