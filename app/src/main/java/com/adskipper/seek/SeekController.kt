@@ -65,7 +65,7 @@ class SeekController(
         var lastText = ""
         var lastKeyword: String? = null
 
-        val initial = ensurePaused(calibration)
+        val initial = ensurePausedFresh(calibration)?.fraction
             ?: return fail("initial thumb not found", probes, lastKeyword, lastText)
         if (initial < EDGE_SAFE_FRACTION) {
             return fail("thumb at edge: $initial", probes, lastKeyword, lastText)
@@ -80,7 +80,7 @@ class SeekController(
         var steps = 0
         while (steps < MAX_STEPS && current < 0.99f) {
             val target = (current + stepFraction).coerceIn(0f, 1f)
-            val from = seekTo(target, calibration)
+            val from = seekTo(current, target, calibration)
                 ?: return fail("seek failed", probes, lastKeyword, lastText)
 
             val probe = analyze(calibration, keywords, excludedKeywords, ignoreHashtags)
@@ -128,9 +128,10 @@ class SeekController(
 
         var binary = 0
         var lastProbeWasAd = false
+        var cursor = high
         while (high - low > PRECISION && binary < MAX_BINARY_ITERATIONS) {
             val mid = (low + high) / 2f
-            val from = seekTo(mid, calibration)
+            val from = seekTo(cursor, mid, calibration)
                 ?: return fail("seek failed", probes, lastKeyword, lastText)
 
             val probe = analyze(calibration, keywords, excludedKeywords, ignoreHashtags)
@@ -140,6 +141,7 @@ class SeekController(
 
             val adPresent = probe.match != null || probe.banner != null
             val actual = probe.thumb ?: mid
+            cursor = actual
             Log.i(
                 TAG,
                 "SEEK binary ${binary + 1}: from=$from mid=$mid actual=$actual " +
@@ -162,7 +164,7 @@ class SeekController(
         }
 
         if (lastProbeWasAd) {
-            seekTo(high, calibration)
+            seekTo(cursor, high, calibration)
         }
         return SeekResult(
             success = true,
@@ -198,7 +200,17 @@ class SeekController(
         var lastText = ""
         var lastKeyword: String? = null
 
-        val initial = initialThumb ?: captureThumb(calibration)
+        // Свежий замер прямо перед первым жестом: между кадром детекции и
+        // перемоткой проходит OCR, за это время видео успевает уехать вперёд.
+        val fresh = captureFreshThumb(calibration)?.fraction
+        if (initialThumb != null && fresh != null) {
+            Log.i(
+                TAG,
+                "SKIP thumb refresh: detected=$initialThumb now=$fresh " +
+                    "drift=${fresh - initialThumb}",
+            )
+        }
+        val initial = fresh ?: initialThumb
         if (initial == null) {
             return fail("initial thumb not found", probes, lastKeyword, lastText)
         }
@@ -245,6 +257,9 @@ class SeekController(
                 "SKIP step ${steps + 1}: from=$current target=$target actual=$actual " +
                     "ad=$adPresent banner=${probe.banner?.name ?: "-"}",
             )
+            if (actual < current - BACKWARD_WARN) {
+                Log.w(TAG, "SKIP went backwards: from=$current actual=$actual")
+            }
 
             if (!adPresent) {
                 val (end, refineProbes) = refineBannerEnd(
@@ -294,7 +309,7 @@ class SeekController(
 
         while (highBound - lowBound > PRECISION && probes < MAX_REFINE_PROBES) {
             val mid = (lowBound + highBound) / 2f
-            if (!seekToFast(current, mid, calibration)) break
+            if (!seekToFast(current, mid, calibration, forwardOnly = false)) break
             val probe = analyze(
                 calibration = calibration,
                 keywords = keywords,
@@ -321,63 +336,100 @@ class SeekController(
         }
 
         if (lastProbeAd) {
-            seekToFast(current, highBound, calibration)
+            seekToFast(current, highBound, calibration, forwardOnly = false)
         }
         return highBound to probes
     }
 
-    private suspend fun seekTo(target: Float, calibration: ProgressBarCalibration): Float? {
-        val from = ensurePaused(calibration) ?: return null
-        if (from < EDGE_SAFE_FRACTION) {
-            Log.w(TAG, "SEEK refused: thumb at edge from=$from")
-            return null
-        }
-        if (abs(target - from) < MIN_SEEK_DELTA) {
-            Log.w(TAG, "SEEK refused: target too close from=$from target=$target")
+    private suspend fun seekTo(
+        assumed: Float,
+        target: Float,
+        calibration: ProgressBarCalibration,
+    ): Float? {
+        val hit = ensurePausedFresh(calibration) ?: return null
+        if (hit.fraction < EDGE_SAFE_FRACTION) {
+            Log.w(TAG, "SEEK refused: thumb at edge from=${hit.fraction}")
             return null
         }
 
-        val ok = drag(from, target, calibration)
+        val ok = dragFromHit(hit, assumed, target, calibration, DRAG_MS, forwardOnly = false)
         if (!ok) return null
 
         playing = true
         delay(SEEK_SETTLE_MS)
-        return from
+        return hit.fraction
     }
 
     /**
-     * Быстрый drag без паузы и без повторного скриншота: стартуем с уже
-     * известной позиции ползунка. Для 4-5-секундной вставки этого достаточно.
+     * Быстрый drag без паузы: свежий замер ползунка непосредственно перед
+     * жестом. Касание полосы само по себе перематывает видео в точку касания,
+     * поэтому нажимать можно только на актуальную позицию ползунка — иначе
+     * видео сначала откатывается назад.
      */
     private suspend fun seekToFast(
-        from: Float,
+        assumed: Float,
         target: Float,
         calibration: ProgressBarCalibration,
+        forwardOnly: Boolean = true,
     ): Boolean {
-        if (from < EDGE_SAFE_FRACTION) {
-            Log.w(TAG, "SKIP refused: thumb at edge from=$from")
-            return false
-        }
-        if (abs(target - from) < MIN_SEEK_DELTA) {
-            Log.w(TAG, "SKIP refused: target too close from=$from target=$target")
+        if (assumed < EDGE_SAFE_FRACTION) {
+            Log.w(TAG, "SKIP refused: thumb at edge from=$assumed")
             return false
         }
 
-        val ok = drag(from, target, calibration, FAST_DRAG_MS)
+        val hit = captureFreshThumb(calibration)
+        if (hit == null) {
+            Log.w(TAG, "SKIP refused: thumb not found before gesture")
+            return false
+        }
+        if (hit.fraction < EDGE_SAFE_FRACTION) {
+            Log.w(TAG, "SKIP refused: thumb at edge now=${hit.fraction}")
+            return false
+        }
+
+        val ok = dragFromHit(hit, assumed, target, calibration, FAST_DRAG_MS, forwardOnly)
         if (!ok) return false
 
         delay(FAST_SETTLE_MS)
         return true
     }
 
-    private suspend fun ensurePaused(calibration: ProgressBarCalibration): Float? {
+    private suspend fun dragFromHit(
+        hit: FreshThumb,
+        assumed: Float,
+        target: Float,
+        calibration: ProgressBarCalibration,
+        durationMs: Long,
+        forwardOnly: Boolean,
+    ): Boolean {
+        val delta = target - assumed
+        if (forwardOnly && delta < MIN_SEEK_DELTA) {
+            Log.i(TAG, "SEEK no forward room: fresh=${hit.fraction} target=$target")
+            return true
+        }
+
+        val realTarget = (hit.fraction + delta).coerceIn(0f, MAX_FRACTION)
+        if (abs(realTarget - hit.fraction) < MIN_SEEK_DELTA) {
+            Log.i(TAG, "SEEK no drag: fresh=${hit.fraction} target=$realTarget")
+            return true
+        }
+
+        Log.i(
+            TAG,
+            "SEEK drag: fresh=${hit.fraction} assumed=$assumed target=$realTarget " +
+                "y=${hit.yFraction}",
+        )
+        return drag(hit.fraction, realTarget, hit.yFraction, calibration, durationMs)
+    }
+
+    private suspend fun ensurePausedFresh(calibration: ProgressBarCalibration): FreshThumb? {
         if (playing) {
             val tapped = tapCenter()
             if (!tapped) return null
             delay(PAUSE_SETTLE_MS)
             playing = false
         }
-        return captureThumb(calibration)
+        return captureFreshThumb(calibration)
     }
 
     private suspend fun analyze(
@@ -391,7 +443,9 @@ class SeekController(
         val scaled = scaleHalf(full)
 
         val thumb = ProgressBarThumbDetector.detectFraction(scaled, calibration)
-        val banner = bannerMatcher.match(scaled)
+        // Внутри перемотки подтверждение по двум кадрам не нужно: здесь важен
+        // ответ «баннер ещё на экране или уже нет» прямо сейчас.
+        val banner = bannerMatcher.match(scaled, requireStreak = false)
         val frame = if (visualOnly) null else ocrEngine.recognize(scaled)
         val match = frame?.let {
             KeywordMatcher.findMatch(
@@ -413,12 +467,13 @@ class SeekController(
         return FrameAnalysis(thumb, match, banner, text)
     }
 
-    private suspend fun captureThumb(calibration: ProgressBarCalibration): Float? {
+    private suspend fun captureFreshThumb(calibration: ProgressBarCalibration): FreshThumb? {
         val full = captureSoftwareBitmap() ?: return null
         val scaled = scaleHalf(full)
-        val thumb = ProgressBarThumbDetector.detectFraction(scaled, calibration)
+        val hit = ProgressBarThumbDetector.detect(scaled, calibration, log = false)
+        val height = scaled.height
         scaled.recycle()
-        return thumb
+        return hit?.let { FreshThumb(it.fraction, it.row.toFloat() / height) }
     }
 
     private fun scaleHalf(full: Bitmap): Bitmap {
@@ -470,6 +525,7 @@ class SeekController(
     private suspend fun drag(
         from: Float,
         to: Float,
+        yFraction: Float,
         calibration: ProgressBarCalibration,
         durationMs: Long = DRAG_MS,
     ): Boolean =
@@ -481,6 +537,7 @@ class SeekController(
                 screenWidth = screenWidth,
                 screenHeight = screenHeight,
                 durationMs = durationMs,
+                yFraction = yFraction,
             ) { success ->
                 if (continuation.isActive) continuation.resume(success)
             }
@@ -495,6 +552,8 @@ class SeekController(
         Log.w(TAG, "SEEK failed: $reason")
         return SeekResult(false, null, probes, keyword, text, reason)
     }
+
+    private data class FreshThumb(val fraction: Float, val yFraction: Float)
 
     private data class FrameAnalysis(
         val thumb: Float?,
@@ -521,6 +580,8 @@ class SeekController(
         const val PRECISION = 0.01f
         const val EDGE_SAFE_FRACTION = 0.08f
         const val MIN_SEEK_DELTA = 0.005f
+        const val MAX_FRACTION = 0.99f
+        const val BACKWARD_WARN = 0.02f
         const val PAUSE_SETTLE_MS = 300L
         const val SEEK_SETTLE_MS = 500L
         const val SCREENSHOT_RETRY_MS = 400L

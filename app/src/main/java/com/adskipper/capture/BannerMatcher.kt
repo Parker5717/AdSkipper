@@ -62,8 +62,10 @@ class BannerMatcher(private val context: Context) {
         Log.i(TAG, "user banner templates: ${userTemplates.size}")
     }
 
+    private var layoutStreak = 0
+
     @Synchronized
-    fun match(bitmap: Bitmap): BannerMatch? {
+    fun match(bitmap: Bitmap, requireStreak: Boolean = true): BannerMatch? {
         if (templates.isEmpty() && userTemplates.isEmpty()) return null
         if (bitmap.width != FRAME_WIDTH || bitmap.height != FRAME_HEIGHT) {
             Log.w(TAG, "banner skipped: frame=${bitmap.width}x${bitmap.height}")
@@ -73,13 +75,29 @@ class BannerMatcher(private val context: Context) {
         bitmap.getPixels(framePixels, 0, FRAME_WIDTH, 0, 0, FRAME_WIDTH, FRAME_HEIGHT)
         toGrayscale(framePixels, grayPixels)
 
+        // Layout-детектор иногда срабатывает на игровом HUD, поэтому в живом
+        // цикле требуем подтверждения на двух кадрах подряд.
         val layoutScore = layoutMatcher.score(bitmap)
-        if (layoutScore >= LAYOUT_THRESHOLD) {
-            Log.i(TAG, "banner matched: layout score=${format(layoutScore)}")
-            return BannerMatch("layout", layoutScore)
-        }
-        if (layoutScore >= CANDIDATE_THRESHOLD) {
-            Log.i(TAG, "banner candidate: layout score=${format(layoutScore)}")
+        val layoutHit = layoutScore >= LAYOUT_THRESHOLD
+        val layoutConfirmed = if (layoutHit) {
+            if (requireStreak) {
+                layoutStreak++
+                if (layoutStreak < LAYOUT_CONFIRM_FRAMES) {
+                    Log.i(
+                        TAG,
+                        "banner candidate: layout score=${format(layoutScore)} " +
+                            "streak=$layoutStreak/$LAYOUT_CONFIRM_FRAMES",
+                    )
+                    false
+                } else {
+                    true
+                }
+            } else {
+                true
+            }
+        } else {
+            if (requireStreak) layoutStreak = 0
+            false
         }
 
         var bestName = ""
@@ -102,10 +120,21 @@ class BannerMatcher(private val context: Context) {
         if (bestScore >= CANDIDATE_THRESHOLD) {
             Log.i(TAG, "banner candidate: $bestName score=${format(bestScore)}")
         }
-        if (bestScore < SCORE_THRESHOLD) return null
+        if (bestScore >= SCORE_THRESHOLD) {
+            Log.i(TAG, "banner matched: $bestName score=${format(bestScore)}")
+            return BannerMatch(bestName, bestScore)
+        }
 
-        Log.i(TAG, "banner matched: $bestName score=${format(bestScore)}")
-        return BannerMatch(bestName, bestScore)
+        if (layoutConfirmed) {
+            Log.i(TAG, "banner matched: layout score=${format(layoutScore)}")
+            return BannerMatch("layout", layoutScore)
+        }
+        return null
+    }
+
+    @Synchronized
+    fun resetLayoutStreak() {
+        layoutStreak = 0
     }
 
     private fun bestScore(gray: IntArray, template: Template): Float {
@@ -208,6 +237,7 @@ class BannerMatcher(private val context: Context) {
         const val SCORE_THRESHOLD = 0.85f
         const val CANDIDATE_THRESHOLD = 0.60f
         const val LAYOUT_THRESHOLD = 0.60f
+        const val LAYOUT_CONFIRM_FRAMES = 2
 
         val TEMPLATE_SPECS = listOf(
             TemplateSpec(

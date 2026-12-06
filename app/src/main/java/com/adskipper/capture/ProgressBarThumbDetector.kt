@@ -21,11 +21,20 @@ object ProgressBarThumbDetector {
     private const val MIN_BRIGHT_PIXELS = 3
     private const val BRIGHT_THRESHOLD = 180
 
+    /** Позиция ползунка: доля и строка, на которой полоса реально найдена. */
+    data class ThumbHit(val fraction: Float, val row: Int)
+
     fun detectFraction(
         bitmap: Bitmap,
         calibration: ProgressBarCalibration,
         log: Boolean = true,
-    ): Float? {
+    ): Float? = detect(bitmap, calibration, log)?.fraction
+
+    fun detect(
+        bitmap: Bitmap,
+        calibration: ProgressBarCalibration,
+        log: Boolean = true,
+    ): ThumbHit? {
         if (bitmap.width <= 0 || bitmap.height <= 0 || !calibration.isValid) {
             return null
         }
@@ -96,6 +105,6 @@ object ProgressBarThumbDetector {
                 "thumb detected: row=$bestRow x=$bestEndX run=$bestRun fraction=$fraction",
             )
         }
-        return fraction.coerceIn(0f, 1f)
+        return ThumbHit(fraction.coerceIn(0f, 1f), bestRow)
     }
 }

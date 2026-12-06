@@ -34,6 +34,7 @@ class GestureSeeker(private val service: AccessibilityService) {
         screenWidth: Int,
         screenHeight: Int,
         durationMs: Long = DRAG_MS,
+        yFraction: Float? = null,
         onFinished: (Boolean) -> Unit,
     ) {
         if (!calibration.isValid || screenWidth <= 0 || screenHeight <= 0) {
@@ -45,7 +46,7 @@ class GestureSeeker(private val service: AccessibilityService) {
             return
         }
 
-        val y = calibration.yFraction * screenHeight.toFloat()
+        val y = (yFraction ?: calibration.yFraction) * screenHeight.toFloat()
         val barStart = calibration.startXFraction * screenWidth.toFloat()
         val barEnd = calibration.endXFraction * screenWidth.toFloat()
         val barLength = barEnd - barStart

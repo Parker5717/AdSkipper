@@ -167,7 +167,7 @@ class LayoutMatcher(context: Context) {
         const val EDGE_THRESHOLD_SQ = 45 * 45
         const val FRAME_BAND_X = 20
         const val FRAME_BAND_Y = 16
-        const val FRAME_THRESHOLD = 0.75f
+        const val FRAME_THRESHOLD = 0.78f
         const val INTERIOR_THRESHOLD = 0.50f
     }
 }
